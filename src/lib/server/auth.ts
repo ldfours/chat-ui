@@ -58,6 +58,40 @@ export const OIDConfig = z
 
 export const loginEnabled = !!OIDConfig.CLIENT_ID;
 
+/**
+ * The OIDC provider must issue a refresh token for clients that read it on every request.
+ * Google only returns one when the authorization request asks for offline access.
+ */
+export function getProviderAuthorizationParams(
+	providerUrl = OIDConfig.PROVIDER_URL
+): Record<string, string> {
+	try {
+		const hostname = new URL(providerUrl).hostname.toLowerCase();
+		if (hostname === "accounts.google.com") {
+			return { access_type: "offline", prompt: "consent" };
+		}
+	} catch {
+		// Invalid provider URLs are handled by Issuer.discover.
+	}
+	return {};
+}
+
+/**
+ * Whether an expired OIDC access token must invalidate the session because the app
+ * needs it for upstream requests. Google user tokens are not sent to the model API
+ * unless USE_USER_TOKEN=true.
+ */
+export function oidcTokenRequired(providerUrl = OIDConfig.PROVIDER_URL): boolean {
+	if (config.USE_USER_TOKEN === "true") {
+		return true;
+	}
+	try {
+		return new URL(providerUrl).hostname.toLowerCase() === "huggingface.co";
+	} catch {
+		return true;
+	}
+}
+
 export const secure = z
 	.boolean()
 	.default(!(dev || config.ALLOW_INSECURE_COOKIES === "true"))
@@ -216,7 +250,17 @@ export async function findUser(
 		}
 	} else if (oauth?.token && !oauth.refreshToken) {
 		if (new Date() > oauth.token.expiresAt) {
-			return { user: null, invalidateSession: true };
+			if (oidcTokenRequired()) {
+				return { user: null, invalidateSession: true };
+			}
+
+			// The access token is not needed for model requests. Drop it but keep the
+			// signed-in app session until its cookie expires.
+			await collections.sessions.updateOne(
+				{ sessionId },
+				{ $unset: { oauth: "" }, $set: { updatedAt: new Date() } }
+			);
+			oauth = undefined;
 		}
 	}
 
@@ -355,6 +399,7 @@ export async function getOIDCAuthorizationUrl(
 		scope: OIDConfig.SCOPES,
 		state: csrfToken,
 		resource: OIDConfig.RESOURCE || undefined,
+		...getProviderAuthorizationParams(),
 	});
 }
 

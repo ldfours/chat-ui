@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 ARG INCLUDE_DB=false
 
 FROM node:24-slim AS base
@@ -9,6 +8,7 @@ RUN npm install -g dotenv-cli
 # switch to a user that works for spaces
 RUN userdel -r node
 RUN useradd -m -u 1000 user
+RUN mkdir -p /app && chown 1000:1000 /app
 USER user
 
 ENV HOME=/home/user \
@@ -40,18 +40,16 @@ FROM node:24 AS builder
 
 WORKDIR /app
 
-COPY --link --chown=1000 package-lock.json package.json ./
+COPY --chown=1000 package-lock.json package.json ./
 
 ARG APP_BASE=
 ARG PUBLIC_APP_COLOR=
 ARG ML_ASSISTANT_MODE=
 ENV BODY_SIZE_LIMIT=15728640
 
-RUN --mount=type=cache,target=/app/.npm \
-    npm set cache /app/.npm && \
-    npm ci
+RUN npm ci
 
-COPY --link --chown=1000 . .
+COPY --chown=1000 . .
 
 RUN git config --global --add safe.directory /app && \
     npm run build

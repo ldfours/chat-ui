@@ -1,0 +1,24 @@
+# Explicit Cloud Build source-upload ignore rules.
+# Do not let gcloud generate this from .gitignore: the repository's `models/*`
+# pattern made the generated ignore file drop files under nested `*/models/`
+# directories, including `src/routes/api/v2/models/*` and `src/routes/models/*`.
+.gcloudignore
+.git/
+.github/
+.husky/
+.claude/
+.vscode/
+.devcontainer/
+node_modules/
+.svelte-kit/
+build/
+db/
+coverage/
+test-results/
+playwright-report/
+blob-report/
+eval-output/
+screenshots/
+.env.local
+.env.*
+*.log

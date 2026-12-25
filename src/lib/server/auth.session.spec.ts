@@ -1,20 +1,29 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TokenSet } from "openid-client";
 import { collections, ready } from "$lib/server/database";
-import { findUser, tokenSetToSessionOauth } from "$lib/server/auth";
+import { findUser, getProviderAuthorizationParams, tokenSetToSessionOauth } from "$lib/server/auth";
 import { createSecretBox } from "$lib/server/secretBox";
 import { acquireLock, releaseLock } from "$lib/migrations/lock";
 import { Semaphores } from "$lib/types/Semaphore";
 import type { Session } from "$lib/types/Session";
 import { cleanupTestData, createTestUser } from "$lib/server/api/__tests__/testHelpers";
 
+const authConfig = vi.hoisted(() => ({
+	useUserToken: "false",
+	providerUrl: "https://accounts.google.com",
+}));
+
 vi.mock("$lib/server/config", async (importOriginal) => {
 	const mod = await importOriginal<typeof import("$lib/server/config")>();
 	return {
 		...mod,
 		config: new Proxy(mod.config, {
-			get: (target, prop) =>
-				prop === "SESSION_OAUTH_ENCRYPTION_KEY" ? "session-test-key" : Reflect.get(target, prop),
+			get: (target, prop) => {
+				if (prop === "SESSION_OAUTH_ENCRYPTION_KEY") return "session-test-key";
+				if (prop === "USE_USER_TOKEN") return authConfig.useUserToken;
+				if (prop === "OPENID_PROVIDER_URL") return authConfig.providerUrl;
+				return Reflect.get(target, prop);
+			},
 		}),
 	};
 });
@@ -51,9 +60,24 @@ beforeAll(async () => {
 	await collections.semaphores.createIndex({ key: 1 }, { unique: true });
 }, 30000);
 
+describe("OIDC provider authorization params", () => {
+	it("requests offline access and consent for Google", () => {
+		expect(getProviderAuthorizationParams("https://accounts.google.com")).toEqual({
+			access_type: "offline",
+			prompt: "consent",
+		});
+	});
+
+	it("leaves other providers and invalid URLs unchanged", () => {
+		expect(getProviderAuthorizationParams("https://auth.example.com")).toEqual({});
+		expect(getProviderAuthorizationParams("not a url")).toEqual({});
+	});
+});
+
 describe("findUser with sign-in tokens", () => {
 	beforeEach(async () => {
 		waiting.beforeLockCheck = undefined;
+		authConfig.useUserToken = "false";
 		await cleanupTestData();
 	}, 20000);
 
@@ -83,6 +107,36 @@ describe("findUser with sign-in tokens", () => {
 
 		const result = await findUser(sessionId, undefined, url);
 		expect(result.oauth?.token.value).toBe("hf_legacy");
+	});
+
+	it("keeps the session but clears an expired token when user tokens are not needed", async () => {
+		const oauth = tokenSetToSessionOauth({
+			access_token: "hf_expired",
+			expires_at: Math.floor(Date.now() / 1000) - 60,
+		} as TokenSet);
+		const { sessionId, user } = await sessionWith(oauth);
+
+		const result = await findUser(sessionId, undefined, url);
+		expect(result.invalidateSession).toBe(false);
+		expect(result.user?._id).toEqual(user._id);
+		expect(result.oauth).toBeUndefined();
+
+		const stored = await collections.sessions.findOne({ sessionId });
+		expect(stored?.oauth).toBeUndefined();
+	});
+
+	it("signs the session out on an expired token when user tokens are required", async () => {
+		authConfig.useUserToken = "true";
+		const oauth = tokenSetToSessionOauth({
+			access_token: "hf_expired",
+			expires_at: Math.floor(Date.now() / 1000) - 60,
+		} as TokenSet);
+		const { sessionId } = await sessionWith(oauth);
+
+		expect(await findUser(sessionId, undefined, url)).toMatchObject({
+			user: null,
+			invalidateSession: true,
+		});
 	});
 
 	it("signs the session out when its tokens were encrypted under another key", async () => {
